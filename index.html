@@ -1,0 +1,424 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>Jigsaw Vision Lab — Offline CV Workbench &amp; Piece Finder</title>
+  <meta name="description" content="Client-side computer vision lab for physical jigsaw puzzles: multi-angle glare removal, perspective box rectification, edge/corner tray scanner, piece matcher, and 8 real-time filters." />
+  <meta name="theme-color" content="#d97706" />
+  <link rel="icon" type="image/svg+xml" href="./icon.svg" />
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <header class="app-header">
+    <div class="brand">
+      <h1>Jigsaw Vision Lab</h1>
+      <p>On-device puzzle CV workbench — glare fusion, edge picker, box matcher &amp; live filters</p>
+    </div>
+    <div class="header-actions">
+      <button id="btn-load-demo" class="btn btn-subtle btn-sm" type="button">Reset Demo</button>
+      <button id="btn-theme" class="btn btn-sm" type="button" aria-label="Toggle color theme">Theme</button>
+    </div>
+  </header>
+
+  <nav class="tab-nav" role="tablist" aria-label="Workbench tools">
+    <button class="tab-btn active" data-tab="glare" role="tab" aria-selected="true" id="tab-btn-glare">Glare Remover</button>
+    <button class="tab-btn" data-tab="box" role="tab" aria-selected="false" id="tab-btn-box">Box Reference</button>
+    <button class="tab-btn" data-tab="tray" role="tab" aria-selected="false" id="tab-btn-tray">Edge &amp; Tray Scanner</button>
+    <button class="tab-btn" data-tab="match" role="tab" aria-selected="false" id="tab-btn-match">Piece Matcher</button>
+    <button class="tab-btn" data-tab="filters" role="tab" aria-selected="false" id="tab-btn-filters">Filter Lab</button>
+  </nav>
+
+  <main class="main-container">
+    <!-- TAB 1: GLARE REMOVER -->
+    <section id="panel-glare" class="tab-panel active" role="tabpanel">
+      <div class="workspace">
+        <div class="stage-card">
+          <div class="stage-toolbar">
+            <div class="btn-group">
+              <button id="glare-demo-btn" class="btn btn-primary btn-sm" type="button">Load 4-Angle Demo</button>
+              <button id="glare-add-btn" class="btn btn-sm" type="button">Add Photos (1–4)</button>
+              <input id="glare-upload" class="offscreen-file" type="file" accept="image/*" multiple />
+              <button id="glare-camera-btn" class="btn btn-sm" type="button">Camera</button>
+              <button id="glare-clear-btn" class="btn btn-subtle btn-sm" type="button">Clear Shots</button>
+            </div>
+            <div class="btn-group">
+              <button id="glare-merge-btn" class="btn btn-primary btn-sm" type="button">Merge Glare-Free</button>
+            </div>
+          </div>
+
+          <div class="canvas-wrap" id="glare-dropzone">
+            <canvas id="glare-canvas" width="480" height="360"></canvas>
+          </div>
+          <div class="split-slider-row">
+            <span>Shot 1 (Before)</span>
+            <input id="glare-split" type="range" min="0" max="100" value="50" aria-label="Before and after split slider" />
+            <span>Merged (After)</span>
+          </div>
+
+          <div class="shots-strip" id="glare-shots-strip"></div>
+          <div class="status-bar">
+            <span id="glare-status">Ready. Upload, Camera, Drag &amp; Drop, or Paste images.</span>
+            <span id="glare-align-summary" class="mono"></span>
+          </div>
+        </div>
+
+        <aside class="side-panel">
+          <div class="control-block">
+            <label class="control-label" for="glare-mode">Fusion Mode</label>
+            <select id="glare-mode">
+              <option value="softmin" selected>PhotoScan Soft-Min (Best)</option>
+              <option value="min">Hard Minimum</option>
+              <option value="trimmed">Glare-Masked Mean</option>
+              <option value="glaremap">Glare Spread Heatmap</option>
+            </select>
+            <label class="control-label" for="glare-beta">Sharpness (β) <span class="val mono" id="glare-beta-val">8</span></label>
+            <input id="glare-beta" type="range" min="2" max="20" step="1" value="8" />
+            <label class="check-row">
+              <input id="glare-auto-align" type="checkbox" checked />
+              <span>Auto-align offset &amp; tilt (masked NCC)</span>
+            </label>
+          </div>
+
+          <div class="control-block">
+            <div class="stat-grid">
+              <div class="stat-cell">
+                <div class="k">Glare Reduced</div>
+                <div class="v mono" id="glare-stat-red">—</div>
+              </div>
+              <div class="stat-cell">
+                <div class="k">Align Score</div>
+                <div class="v mono" id="glare-stat-align">—</div>
+              </div>
+              <div class="stat-cell">
+                <div class="k">View-Dep. Glare In</div>
+                <div class="v mono" id="glare-stat-in">—</div>
+              </div>
+              <div class="stat-cell">
+                <div class="k">Output Residual</div>
+                <div class="v mono" id="glare-stat-out">—</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="control-block">
+            <div class="btn-group" style="flex-direction:column; align-items:stretch;">
+              <button id="glare-send-box" class="btn btn-primary" type="button">Send to Box Reference →</button>
+              <button id="glare-send-tray" class="btn" type="button">Send to Piece Tray →</button>
+            </div>
+          </div>
+
+          <div class="tip-note">
+            <strong>Shooting tip:</strong> Spinning your phone in place keeps ceiling glare on the exact same spot. Rotate the <em>box/tray</em> 0°/90°/180°/270° under side light, or shift your phone to 4 offset corners (like Google PhotoScan) so reflections move away from every piece.
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- TAB 2: BOX REFERENCE -->
+    <section id="panel-box" class="tab-panel" role="tabpanel">
+      <div class="workspace">
+        <div class="stage-card">
+          <div class="stage-toolbar">
+            <div class="btn-group">
+              <button id="box-add-btn" class="btn btn-sm" type="button">Upload Box Photo</button>
+              <input id="box-upload" class="offscreen-file" type="file" accept="image/*" />
+              <button id="box-camera-btn" class="btn btn-sm" type="button">Camera</button>
+              <button id="box-skew-demo-btn" class="btn btn-subtle btn-sm" type="button">Test Skewed Box</button>
+            </div>
+            <div class="btn-group">
+              <button id="box-autodetect-btn" class="btn btn-sm" type="button">Auto-Detect Frame</button>
+              <button id="box-unwarp-btn" class="btn btn-primary btn-sm" type="button">Apply Unwarp</button>
+              <button id="box-reset-btn" class="btn btn-sm" type="button">Reset</button>
+            </div>
+          </div>
+          <div class="canvas-wrap clickable" id="box-dropzone">
+            <canvas id="box-canvas" width="480" height="360"></canvas>
+          </div>
+          <div class="status-bar">
+            <span id="box-status">Upload, Camera, Drag &amp; Drop, or Paste a box photo, then drag the 4 corner handles.</span>
+            <span id="box-dims" class="mono"></span>
+          </div>
+        </div>
+
+        <aside class="side-panel">
+          <div class="control-block">
+            <div class="control-label">Grid Dimensions (Cols × Rows)</div>
+            <div class="grid-2">
+              <label>
+                <span style="font-size:11px;color:var(--muted);">Columns</span>
+                <input id="box-cols" type="number" min="2" max="60" value="4" />
+              </label>
+              <label>
+                <span style="font-size:11px;color:var(--muted);">Rows</span>
+                <input id="box-rows" type="number" min="2" max="60" value="4" />
+              </label>
+            </div>
+            <div class="pill-row" style="margin-top:4px;">
+              <button class="pill preset-grid" data-cols="4" data-rows="4" type="button">4×4 Demo</button>
+              <button class="pill preset-grid" data-cols="10" data-rows="10" type="button">10×10 (100pc)</button>
+              <button class="pill preset-grid" data-cols="25" data-rows="20" type="button">25×20 (500pc)</button>
+              <button class="pill preset-grid" data-cols="40" data-rows="25" type="button">40×25 (1000pc)</button>
+            </div>
+            <label class="check-row" style="margin-top:4px;">
+              <input id="box-show-grid" type="checkbox" checked />
+              <span>Show grid &amp; coordinates (A1…)</span>
+            </label>
+            <label class="check-row">
+              <input id="box-edit-quad" type="checkbox" checked />
+              <span>Show draggable 4-corner rectifier</span>
+            </label>
+          </div>
+
+          <div class="tip-note">
+            Real box lids often crop 2–5% of the finished edge or print logos over one corner. Use the 4-corner handles to lock onto the exact printed puzzle border before matching.
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- TAB 3: EDGE & TRAY SCANNER -->
+    <section id="panel-tray" class="tab-panel" role="tabpanel">
+      <div class="workspace">
+        <div class="stage-card">
+          <div class="stage-toolbar">
+            <div class="btn-group">
+              <button id="tray-add-btn" class="btn btn-sm" type="button">Upload Tray Photo</button>
+              <input id="tray-upload" class="offscreen-file" type="file" accept="image/*" />
+              <button id="tray-camera-btn" class="btn btn-sm" type="button">Camera</button>
+              <button id="tray-scan-btn" class="btn btn-primary btn-sm" type="button">Scan Pieces</button>
+            </div>
+            <div class="btn-group">
+              <button id="tray-sample-bg-btn" class="btn btn-sm" type="button">Pick Table Color</button>
+            </div>
+          </div>
+
+          <div class="pill-row" style="margin-bottom:10px;">
+            <button class="pill active" data-pfilter="all" type="button">All</button>
+            <button class="pill corner-pill" data-pfilter="corner" type="button">Corners</button>
+            <button class="pill edge-pill" data-pfilter="edge" type="button">Edges</button>
+            <button class="pill" data-pfilter="borders" type="button">All Borders (C + E)</button>
+            <button class="pill" data-pfilter="interior" type="button">Interior</button>
+          </div>
+
+          <div class="canvas-wrap clickable" id="tray-dropzone">
+            <canvas id="tray-canvas" width="840" height="640"></canvas>
+          </div>
+          <div class="status-bar">
+            <span id="tray-status">Click any piece to inspect. Upload, Camera, Drag &amp; Drop, or Paste image.</span>
+            <span id="tray-bg-mode" class="mono"></span>
+          </div>
+        </div>
+
+        <aside class="side-panel">
+          <div class="control-block">
+            <div class="stat-grid">
+              <div class="stat-cell">
+                <div class="k">Total Found</div>
+                <div class="v mono" id="tray-stat-total">0</div>
+              </div>
+              <div class="stat-cell">
+                <div class="k">Corners (Gold)</div>
+                <div class="v mono" style="color:var(--corner)" id="tray-stat-corners">0</div>
+              </div>
+              <div class="stat-cell">
+                <div class="k">Edges (Green)</div>
+                <div class="v mono" style="color:var(--edge)" id="tray-stat-edges">0</div>
+              </div>
+              <div class="stat-cell">
+                <div class="k">Interior</div>
+                <div class="v mono" id="tray-stat-interior">0</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="control-block">
+            <label class="control-label" for="tray-sens">Sensitivity <span class="val mono" id="tray-sens-val">34</span></label>
+            <input id="tray-sens" type="range" min="14" max="85" value="34" />
+            <label class="control-label" for="tray-straight">Edge Straightness Tol. <span class="val mono" id="tray-straight-val">0.036</span></label>
+            <input id="tray-straight" type="range" min="0.015" max="0.080" step="0.002" value="0.036" />
+            <label class="control-label" for="tray-bgmode">Background Model</label>
+            <select id="tray-bgmode">
+              <option value="auto" selected>Auto (Global / Adaptive / Board)</option>
+              <option value="local">Force Adaptive Local Grid</option>
+              <option value="global">Global Border Color</option>
+            </select>
+          </div>
+
+          <div class="control-block">
+            <div class="control-label">Color Family Filter</div>
+            <div class="color-swatches" id="tray-color-swatches">
+              <button class="swatch-btn swatch-all active" data-hue="all" type="button">All</button>
+              <button class="swatch-btn" data-hue="0" style="background:#dc2626" title="Red / Coral" type="button"></button>
+              <button class="swatch-btn" data-hue="40" style="background:#eab308" title="Yellow / Gold" type="button"></button>
+              <button class="swatch-btn" data-hue="120" style="background:#16a34a" title="Green" type="button"></button>
+              <button class="swatch-btn" data-hue="205" style="background:#0284c7" title="Blue / Sky" type="button"></button>
+              <button class="swatch-btn" data-hue="neutral" style="background:#64748b" title="Neutral / Dark / White" type="button"></button>
+            </div>
+          </div>
+
+          <div class="control-block inspector-box" id="piece-inspector">
+            <div class="control-label">Piece Inspector <span class="val mono" id="insp-id">None selected</span></div>
+            <div class="inspector-preview">
+              <canvas id="insp-cutout" width="140" height="140"></canvas>
+              <canvas id="insp-contour" width="140" height="140"></canvas>
+            </div>
+            <div class="stat-grid">
+              <div class="stat-cell">
+                <div class="k">Type</div>
+                <div class="v" id="insp-type">—</div>
+              </div>
+              <div class="stat-cell">
+                <div class="k">Sides [T-R-B-L]</div>
+                <div class="v mono" id="insp-shape">—</div>
+              </div>
+            </div>
+            <button id="insp-find-box" class="btn btn-primary" type="button" disabled>Find on Box →</button>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- TAB 4: PIECE MATCHER -->
+    <section id="panel-match" class="tab-panel" role="tabpanel">
+      <div class="workspace">
+        <div class="stage-card">
+          <div class="stage-toolbar">
+            <div class="btn-group">
+              <button id="match-selected-btn" class="btn btn-primary btn-sm" type="button">Match Selected</button>
+              <button id="match-all-btn" class="btn btn-sm" type="button">Batch Match All</button>
+              <button id="match-single-btn" class="btn btn-sm" type="button">Single Piece Photo</button>
+              <input id="match-single-upload" class="offscreen-file" type="file" accept="image/*" />
+            </div>
+          </div>
+
+          <div class="canvas-wrap">
+            <canvas id="match-canvas" width="480" height="360"></canvas>
+          </div>
+          <div class="status-bar">
+            <span id="match-status">Select a piece in the tray or run Batch Match All.</span>
+            <span id="match-runtime" class="mono"></span>
+          </div>
+        </div>
+
+        <aside class="side-panel">
+          <div class="control-block">
+            <label class="check-row">
+              <input id="match-use-shape" type="checkbox" checked />
+              <span>Use Edge / Corner shape constraints</span>
+            </label>
+            <label class="check-row">
+              <input id="match-show-heat" type="checkbox" />
+              <span>Show probability heatmap</span>
+            </label>
+            <label class="control-label" for="match-crop">Box Edge Crop Margin (%) <span class="val mono" id="match-crop-val">0%</span></label>
+            <input id="match-crop" type="range" min="0" max="15" value="0" />
+          </div>
+
+          <div class="control-block" id="match-detail-block">
+            <div class="control-label">Active Match <span class="val mono" id="match-active-slot">—</span></div>
+            <div class="inspector-preview">
+              <canvas id="match-piece-rot" width="120" height="120"></canvas>
+              <canvas id="match-box-crop" width="120" height="120"></canvas>
+            </div>
+            <div class="compass-row">
+              <svg id="match-compass" width="38" height="38" viewBox="0 0 40 40" aria-hidden="true">
+                <circle cx="20" cy="20" r="17" fill="none" stroke="currentColor" stroke-opacity="0.25" stroke-width="2" />
+                <g id="match-compass-needle" transform="rotate(0 20 20)">
+                  <line x1="20" y1="29" x2="20" y2="9" stroke="#d97706" stroke-width="3" stroke-linecap="round" />
+                  <polygon points="20,5 14,14 26,14" fill="#d97706" />
+                </g>
+              </svg>
+              <div>
+                <div style="font-size:12px;font-weight:700;" id="match-turn-text">Turn 0° CW</div>
+                <div style="font-size:11px;color:var(--muted);" id="match-conf-text">Confidence —</div>
+              </div>
+            </div>
+            <div id="match-warning" class="warning-note" style="display:none;"></div>
+          </div>
+
+          <div class="control-block">
+            <div class="control-label">Matched Pieces <span class="val mono" id="match-list-count">0</span></div>
+            <div class="match-list" id="match-list"></div>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- TAB 5: FILTER LAB -->
+    <section id="panel-filters" class="tab-panel" role="tabpanel">
+      <div class="workspace">
+        <div class="stage-card">
+          <div class="stage-toolbar">
+            <div class="btn-group">
+              <select id="filter-source" style="width:auto;">
+                <option value="box">Source: Box Reference</option>
+                <option value="glare">Source: Glare-Merged</option>
+                <option value="tray">Source: Piece Tray</option>
+                <option value="glare1">Source: Glared Shot 1</option>
+                <option value="custom">Source: Uploaded Photo</option>
+              </select>
+              <button id="filter-add-btn" class="btn btn-sm" type="button">Upload Photo</button>
+              <input id="filter-upload" class="offscreen-file" type="file" accept="image/*" />
+            </div>
+            <span id="filter-meta" class="mono" style="font-size:12px;color:var(--muted);"></span>
+          </div>
+
+          <div class="pill-row" style="margin-bottom:10px;" id="filter-pills">
+            <button class="pill active" data-filter="canny" type="button">Canny Edges</button>
+            <button class="pill" data-filter="sobel" type="button">Sobel Orientation</button>
+            <button class="pill" data-filter="clahe" type="button">CLAHE Contrast</button>
+            <button class="pill" data-filter="hueIsolate" type="button">Hue Isolator</button>
+            <button class="pill" data-filter="glareDetect" type="button">Glare Detector</button>
+            <button class="pill" data-filter="adaptiveMask" type="button">Adaptive Mask</button>
+            <button class="pill" data-filter="sharpen" type="button">Micro-Sharpen</button>
+            <button class="pill" data-filter="original" type="button">Original</button>
+          </div>
+
+          <div class="canvas-wrap clickable" id="filter-dropzone">
+            <canvas id="filter-canvas" width="480" height="360"></canvas>
+          </div>
+          <div class="split-slider-row">
+            <span>Original</span>
+            <input id="filter-split" type="range" min="0" max="100" value="100" aria-label="Filter comparison slider" />
+            <span>Filtered</span>
+          </div>
+        </div>
+
+        <aside class="side-panel">
+          <div class="control-block" id="filter-params-box"></div>
+          <div class="tip-note" id="filter-tip">
+            Use <strong>Canny</strong> or <strong>Sobel Orientation</strong> to highlight hidden straight edges or parallel wood/brick lines. Use <strong>Hue Isolator</strong> and click directly on the canvas to isolate one color family.
+          </div>
+        </aside>
+      </div>
+    </section>
+  </main>
+
+  <!-- Live Camera Modal -->
+  <div id="camera-modal" class="camera-modal" role="dialog" aria-modal="true" aria-label="Capture photo">
+    <div class="camera-dialog">
+      <div class="control-label">
+        <span id="camera-title">Capture from Camera</span>
+        <button id="camera-close" class="btn btn-sm" type="button">Close</button>
+      </div>
+      <div id="camera-msg" class="camera-msg"></div>
+      <div class="camera-stage" id="camera-stage">
+        <video id="camera-video" autoplay playsinline muted></video>
+        <div class="camera-reticle" aria-hidden="true"></div>
+      </div>
+      <input id="camera-native-input" class="offscreen-file" type="file" accept="image/*" capture="environment" />
+      <div class="btn-group" style="justify-content:space-between; flex-wrap:wrap;">
+        <button id="camera-native-btn" class="btn btn-sm" type="button">Open Native Camera / Gallery</button>
+        <div class="btn-group">
+          <button id="camera-done" class="btn btn-sm" type="button" style="display:none;">Done</button>
+          <button id="camera-snap" class="btn btn-primary" type="button">Take Snapshot</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="./src/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,18 @@
+{
+  "name": "Jigsaw Vision Lab",
+  "short_name": "JigsawLab",
+  "description": "Offline-first computer vision workbench for physical jigsaw puzzles: multi-angle glare removal, edge piece detection, box rectification, and piece matching.",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#14171c",
+  "theme_color": "#d97706",
+  "orientation": "any",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

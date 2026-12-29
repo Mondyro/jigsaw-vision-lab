@@ -1,0 +1,10 @@
+{
+  "name": "jigsaw-vision-lab",
+  "version": "1.0.0",
+  "description": "Zero-dependency client-side computer vision lab for physical jigsaw puzzles: multi-angle glare removal, box perspective rectification, edge/corner tray scanner, piece-to-box matcher, and 8 CV filters.",
+  "type": "module",
+  "scripts": {
+    "test": "node --test tests/cv.test.mjs"
+  },
+  "license": "MIT"
+}
