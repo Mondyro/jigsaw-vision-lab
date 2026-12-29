@@ -446,7 +446,11 @@ function runTrayScan(samplePt = null) {
   $('tray-stat-corners').textContent = String(res.counts.corners);
   $('tray-stat-edges').textContent = String(res.counts.edges);
   $('tray-stat-interior').textContent = String(res.counts.interior);
-  $('tray-status').textContent = `Scanned ${res.counts.total} pieces (${res.counts.corners} corners, ${res.counts.edges} edges) in ${ms} ms.`;
+  let splitNote = res.splitClusters > 0 ? `; auto-split ${res.splitPieces} touching` : '';
+  if (res.unsplitClusters > 0) {
+    splitNote += `; ${res.unsplitClusters} solid touching pile${res.unsplitClusters > 1 ? 's' : ''} skipped`;
+  }
+  $('tray-status').textContent = `Scanned ${res.counts.total} pieces (${res.counts.corners} corners, ${res.counts.edges} edges${splitNote}) in ${ms} ms.`;
   $('tray-bg-mode').textContent = `bg: ${res.bgModeUsed}`;
 
   if (res.pieces.length && !res.pieces.some((p) => p.id === state.selectedPieceId)) {

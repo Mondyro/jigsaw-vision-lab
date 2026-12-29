@@ -8,7 +8,7 @@
  *    via dominant flat-surface board auto-isolation
  *  - Automatic working-resolution scaling for fast 4K smartphone photos
  */
-import { clamp, medianOf, resizeBilinear, rgbToHsv, sobelGradients, toGrayscale } from './imgutils.js';
+import { clamp, gaussianBlurGray, medianOf, resizeBilinear, rgbToHsv, sobelGradients, toGrayscale } from './imgutils.js';
 
 export function estimateBackground(img, samplePt = null) {
   const { width: w, height: h, data } = img;
@@ -72,7 +72,7 @@ function findDominantFlatSurface(img, edgeMag) {
   for (let y = 2; y < h - 2; y += step) {
     for (let x = 2; x < w - 2; x += step) {
       const i = y * w + x;
-      if (edgeMag[i] > 32) continue;
+      if (edgeMag[i] > 42) continue;
       const p = i * 4;
       const rBin = data[p] >> 4;
       const gBin = data[p + 1] >> 4;
@@ -119,9 +119,9 @@ function findDominantFlatSurface(img, edgeMag) {
   for (let y = 2; y < h - 2; y += step) {
     for (let x = 2; x < w - 2; x += step) {
       const i = y * w + x;
-      if (edgeMag[i] > 32) continue;
+      if (edgeMag[i] > 42) continue;
       const p = i * 4;
-      if (Math.hypot(data[p] - cr, data[p + 1] - cg, data[p + 2] - cb) < 42) {
+      if (Math.hypot(data[p] - cr, data[p + 1] - cg, data[p + 2] - cb) < 44) {
         rs.push(data[p]); gs.push(data[p + 1]); bs.push(data[p + 2]);
       }
     }
@@ -139,7 +139,7 @@ function findDominantFlatSurface(img, edgeMag) {
  * Builds a smooth coarse-grid adaptive background RGB field so uneven lighting,
  * ceiling lamp glare on marble, and tablecloth folds are subtracted cleanly.
  */
-function buildAdaptiveBackgroundField(img, edgeMag, globalBg, gridX = 8, gridY = 6) {
+function buildAdaptiveBackgroundField(img, edgeMag, globalBg, gridX = 8, gridY = 6, roiMask = null) {
   const { width: w, height: h, data } = img;
   const tileW = w / gridX;
   const tileH = h / gridY;
@@ -164,7 +164,8 @@ function buildAdaptiveBackgroundField(img, edgeMag, globalBg, gridX = 8, gridY =
       for (let y = y0; y < y1; y += step) {
         for (let x = x0; x < x1; x += step) {
           const i = y * w + x;
-          if (edgeMag[i] > 28) continue;
+          if (edgeMag[i] > 50) continue;
+          if (roiMask && !roiMask[i]) continue;
           const p = i * 4;
           const r = data[p], g = data[p + 1], b = data[p + 2];
           // Prefer smooth pixels with similar hue/chromaticity to the surface background
@@ -177,7 +178,7 @@ function buildAdaptiveBackgroundField(img, edgeMag, globalBg, gridX = 8, gridY =
         }
       }
       const idx = ty * gridX + tx;
-      if (rs.length >= 16) {
+      if (rs.length >= 12) {
         gR[idx] = medianOf(rs);
         gG[idx] = medianOf(gs);
         gB[idx] = medianOf(bs);
@@ -261,64 +262,66 @@ function erodeBinary(src, w, h, radius) {
   return curr;
 }
 
-function fillInteriorHoles(mask, w, h) {
-  const outside = new Uint8Array(w * h);
+function fillInteriorHoles(mask, w, h, maxHoleArea = Infinity) {
+  const visited = new Uint8Array(w * h);
   const queue = new Int32Array(w * h);
-  let head = 0;
-  let tail = 0;
+  const out = new Uint8Array(mask);
 
-  const push = (idx) => {
-    if (!outside[idx] && !mask[idx]) {
-      outside[idx] = 1;
-      queue[tail++] = idx;
-    }
-  };
-
-  for (let x = 0; x < w; x++) {
-    push(x);
-    push((h - 1) * w + x);
-  }
-  for (let y = 1; y < h - 1; y++) {
-    push(y * w);
-    push(y * w + (w - 1));
-  }
-
-  while (head < tail) {
-    const idx = queue[head++];
-    const x = idx % w;
-    const y = (idx - x) / w;
-    if (x > 0) push(idx - 1);
-    if (x < w - 1) push(idx + 1);
-    if (y > 0) push(idx - w);
-    if (y < h - 1) push(idx + w);
-  }
-
-  const filled = new Uint8Array(w * h);
   for (let i = 0; i < w * h; i++) {
-    filled[i] = outside[i] ? 0 : 1;
+    if (out[i] || visited[i]) continue;
+    let head = 0;
+    let tail = 0;
+    visited[i] = 1;
+    queue[tail++] = i;
+    let touchesBorder = false;
+
+    while (head < tail) {
+      const idx = queue[head++];
+      const x = idx % w;
+      const y = (idx - x) / w;
+      if (x === 0 || x === w - 1 || y === 0 || y === h - 1) touchesBorder = true;
+      if (x > 0 && !out[idx - 1] && !visited[idx - 1]) { visited[idx - 1] = 1; queue[tail++] = idx - 1; }
+      if (x < w - 1 && !out[idx + 1] && !visited[idx + 1]) { visited[idx + 1] = 1; queue[tail++] = idx + 1; }
+      if (y > 0 && !out[idx - w] && !visited[idx - w]) { visited[idx - w] = 1; queue[tail++] = idx - w; }
+      if (y < h - 1 && !out[idx + w] && !visited[idx + w]) { visited[idx + w] = 1; queue[tail++] = idx + w; }
+    }
+
+    if (!touchesBorder && tail <= maxHoleArea) {
+      for (let k = 0; k < tail; k++) out[queue[k]] = 1;
+    }
   }
-  return filled;
+  return out;
 }
 
 /**
  * Isolates the largest uniform puzzle board region when the photo's outer border
- * is cluttered (e.g. white posterboard on a rug/table). Returns binary roiMask or null.
+ * is cluttered (e.g. white posterboard on a rug/table, or a tablet screen with bezels).
+ * Returns binary roiMask or null.
  */
 function isolateBoardROI(img, boardBg, edgeMag) {
   const { width: w, height: h, data } = img;
   const boardPx = new Uint8Array(w * h);
+  const gLum = Math.max(1, 0.2126 * boardBg.r + 0.7152 * boardBg.g + 0.0722 * boardBg.b);
+  const gnR = boardBg.r / gLum;
+  const gnG = boardBg.g / gLum;
+  const gnB = boardBg.b / gLum;
+
   for (let i = 0, p = 0; i < w * h; i++, p += 4) {
-    const d = Math.hypot(data[p] - boardBg.r, data[p + 1] - boardBg.g, data[p + 2] - boardBg.b);
-    if (d < 46 && edgeMag[i] < 45) boardPx[i] = 1;
+    const r = data[p], g = data[p + 1], b = data[p + 2];
+    const lum = Math.max(1, 0.2126 * r + 0.7152 * g + 0.0722 * b);
+    const ce = Math.hypot(r / lum - gnR, g / lum - gnG, b / lum - gnB);
+    const d = Math.hypot(r - boardBg.r, g - boardBg.g, b - boardBg.b);
+    if ((d < 46 || (d < 68 && ce < 0.16)) && edgeMag[i] < 58) boardPx[i] = 1;
   }
 
-  // Fill holes inside the board (where the puzzle pieces sit!)
-  const closed = dilateBinary(boardPx, w, h, 2);
+  // Fill gaps inside the board (where the puzzle pieces sit!)
+  const closed = dilateBinary(boardPx, w, h, 3);
   const labels = new Int32Array(w * h);
   const queue = new Int32Array(w * h);
   let bestLabel = 0;
   let bestArea = 0;
   let nextLabel = 1;
+  const compInfo = [];
 
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) {
@@ -326,12 +329,17 @@ function isolateBoardROI(img, boardBg, edgeMag) {
       if (!closed[s] || labels[s]) continue;
       const lid = nextLabel++;
       let head = 0, tail = 0;
+      let minX = x, maxX = x, minY = y, maxY = y;
       labels[s] = lid;
       queue[tail++] = s;
       while (head < tail) {
         const idx = queue[head++];
         const px = idx % w;
         const py = (idx - px) / w;
+        if (px < minX) minX = px;
+        if (px > maxX) maxX = px;
+        if (py < minY) minY = py;
+        if (py > maxY) maxY = py;
         if (px > 0 && closed[idx - 1] && !labels[idx - 1]) { labels[idx - 1] = lid; queue[tail++] = idx - 1; }
         if (px < w - 1 && closed[idx + 1] && !labels[idx + 1]) { labels[idx + 1] = lid; queue[tail++] = idx + 1; }
         if (py > 0 && closed[idx - w] && !labels[idx - w]) { labels[idx - w] = lid; queue[tail++] = idx - w; }
@@ -341,6 +349,7 @@ function isolateBoardROI(img, boardBg, edgeMag) {
         bestArea = tail;
         bestLabel = lid;
       }
+      compInfo.push({ lid, area: tail, minX, maxX, minY, maxY });
     }
   }
 
@@ -348,8 +357,61 @@ function isolateBoardROI(img, boardBg, edgeMag) {
 
   const mainBoard = new Uint8Array(w * h);
   for (let i = 0; i < w * h; i++) mainBoard[i] = labels[i] === bestLabel ? 1 : 0;
+
+  // Include smaller mat pockets near the main board (e.g. slivers between edge-row pieces)
+  const mb = compInfo.find((c) => c.lid === bestLabel);
+  if (mb) {
+    for (const c of compInfo) {
+      if (c.lid === bestLabel || c.area < 120) continue;
+      if (
+        c.minX >= mb.minX - 30 &&
+        c.maxX <= mb.maxX + 30 &&
+        c.minY >= mb.minY - 30 &&
+        c.maxY <= mb.maxY + 30
+      ) {
+        for (let y = c.minY; y <= c.maxY; y++) {
+          for (let x = c.minX; x <= c.maxX; x++) {
+            const idx = y * w + x;
+            if (labels[idx] === c.lid) mainBoard[idx] = 1;
+          }
+        }
+      }
+    }
+  }
+
+  // Bridge piece-wide strips inside the playfield via row/col span intersection
+  const rowSpan = new Uint8Array(w * h);
+  for (let y = 0; y < h; y++) {
+    let l = -1, r = -1;
+    const row = y * w;
+    for (let x = 0; x < w; x++) {
+      if (mainBoard[row + x]) {
+        if (l < 0) l = x;
+        r = x;
+      }
+    }
+    if (l >= 0 && r - l > w * 0.2) {
+      for (let x = l; x <= r; x++) rowSpan[row + x] = 1;
+    }
+  }
+  const colSpan = new Uint8Array(w * h);
+  for (let x = 0; x < w; x++) {
+    let t = -1, b = -1;
+    for (let y = 0; y < h; y++) {
+      if (mainBoard[y * w + x]) {
+        if (t < 0) t = y;
+        b = y;
+      }
+    }
+    if (t >= 0 && b - t > h * 0.2) {
+      for (let y = t; y <= b; y++) colSpan[y * w + x] = 1;
+    }
+  }
+  const merged = new Uint8Array(w * h);
+  for (let i = 0; i < w * h; i++) merged[i] = (mainBoard[i] || (rowSpan[i] && colSpan[i])) ? 1 : 0;
+
   // Flood-fill holes (pieces sitting inside the board become 1!) and erode slightly to trim border bleed
-  const solid = fillInteriorHoles(mainBoard, w, h);
+  const solid = fillInteriorHoles(merged, w, h, w * h);
   return erodeBinary(solid, w, h, 3);
 }
 
@@ -548,6 +610,28 @@ export function analyzePieceGeometry(contour, area, pixelCoords, options = {}) {
   const N = 160;
   const pts = resampleClosedContour(contour, N);
   const hull = convexHull(pts);
+  const seamContext = options.seamContext || null;
+  const isSeam = seamContext ? new Uint8Array(N) : null;
+  if (seamContext) {
+    const { labels: sLabels, w: sw, h: sh, labelId: selfId } = seamContext;
+    for (let i = 0; i < N; i++) {
+      const px = Math.round(pts[i].x);
+      const py = Math.round(pts[i].y);
+      let hit = 0;
+      for (let dy = -2; dy <= 2 && !hit; dy++) {
+        const ny = py + dy;
+        if (ny < 0 || ny >= sh) continue;
+        const row = ny * sw;
+        for (let dx = -2; dx <= 2; dx++) {
+          const nx = px + dx;
+          if (nx < 0 || nx >= sw) continue;
+          const nl = sLabels[row + nx];
+          if (nl > 0 && nl !== selfId) { hit = 1; break; }
+        }
+      }
+      if (hit) isSeam[i] = 1;
+    }
+  }
 
   let cx = 0, cy = 0;
   if (pixelCoords && pixelCoords.length > 0) {
@@ -650,6 +734,16 @@ export function analyzePieceGeometry(contour, area, pixelCoords, options = {}) {
         }
       }
     }
+  }
+
+  if (isSeam) {
+    segRuns = segRuns.filter((r) => {
+      let seamHits = 0;
+      for (let k = 0; k < r.indices.length; k++) {
+        if (isSeam[r.indices[k]]) seamHits++;
+      }
+      return seamHits / Math.max(1, r.indices.length) < 0.30;
+    });
   }
 
   let straightSegments = segRuns
@@ -932,7 +1026,7 @@ export function segmentPieces(origImg, options = {}) {
 
   const { width: w, height: h, data } = img;
   const sensitivity = typeof options.sensitivity === 'number' ? options.sensitivity : 34;
-  const minAreaPct = typeof options.minAreaPct === 'number' ? options.minAreaPct : 0.003;
+  const minAreaPct = typeof options.minAreaPct === 'number' ? options.minAreaPct : 0.00035;
   const closeRadius = typeof options.closeRadius === 'number' ? options.closeRadius : 0;
   const bgMode = options.bgMode || 'auto'; // 'auto' | 'global' | 'local'
 
@@ -940,17 +1034,19 @@ export function segmentPieces(origImg, options = {}) {
     ? { x: options.samplePt.x * workScale, y: options.samplePt.y * workScale }
     : null;
 
-  const { mag: edgeMag } = sobelGradients(toGrayscale(img), w, h);
+  const gray = toGrayscale(img);
+  const { mag: edgeMag } = sobelGradients(gray, w, h);
+  const { mag: smoothEdgeMag } = sobelGradients(gaussianBlurGray(gray, w, h, 1), w, h);
   let bg = estimateBackground(img, samplePt);
   let roiMask = null;
   let useLocalBg = bgMode === 'local';
 
   if (bgMode === 'auto' && !samplePt) {
-    // Check if the outer border is cluttered (e.g. patterned rug around a white puzzle board)
+    // Check if the outer border is cluttered (e.g. patterned rug around a white puzzle board or tablet bezels)
     if (bg.consistentRatio < 0.72) {
-      const dom = findDominantFlatSurface(img, edgeMag);
+      const dom = findDominantFlatSurface(img, smoothEdgeMag);
       if (dom && dom.share > 0.25) {
-        const iso = isolateBoardROI(img, dom, edgeMag);
+        const iso = isolateBoardROI(img, dom, smoothEdgeMag);
         if (iso) {
           bg = { r: dom.r, g: dom.g, b: dom.b, consistentRatio: 1, mode: 'board-auto' };
           roiMask = iso;
@@ -963,7 +1059,7 @@ export function segmentPieces(origImg, options = {}) {
       }
     } else {
       // Even with consistent border color, uneven lighting (glare/cloth folds) may exist inside!
-      const fieldProbe = buildAdaptiveBackgroundField(img, edgeMag, bg, 6, 4);
+      const fieldProbe = buildAdaptiveBackgroundField(img, smoothEdgeMag, bg, 6, 4, null);
       let maxDrift = 0;
       for (let i = 0; i < fieldProbe.gR.length; i++) {
         const d = Math.hypot(fieldProbe.gR[i] - bg.r, fieldProbe.gG[i] - bg.g, fieldProbe.gB[i] - bg.b);
@@ -973,7 +1069,7 @@ export function segmentPieces(origImg, options = {}) {
     }
   }
 
-  const field = useLocalBg ? buildAdaptiveBackgroundField(img, edgeMag, bg, 8, 6) : null;
+  const field = useLocalBg ? buildAdaptiveBackgroundField(img, smoothEdgeMag, bg, 8, 6, roiMask) : null;
   const rawMask = new Uint8Array(w * h);
 
   for (let y = 0; y < h; y++) {
@@ -1020,14 +1116,44 @@ export function segmentPieces(origImg, options = {}) {
   }
 
   let mask = closeRadius > 0 ? erodeBinary(dilateBinary(rawMask, w, h, closeRadius), w, h, closeRadius) : rawMask;
-  mask = fillInteriorHoles(mask, w, h);
+  // Area-bounded hole fill so an enclosed table/mat surrounded by pieces or bezels is never flooded solid
+  mask = fillInteriorHoles(mask, w, h, Math.max(400, Math.round(w * h * 0.015)));
 
-  // Connected components labeling (BFS)
+  // Helper: 2-pass Chamfer (3,4) distance transform on a component's padded bbox
+  const computeLocalChamfer = (labelsArr, comp) => {
+    const cw = comp.bw + 2;
+    const ch = comp.bh + 2;
+    const dist = new Int32Array(cw * ch);
+    for (let ly = 1; ly <= comp.bh; ly++) {
+      const gy = comp.minY + ly - 1;
+      const gRow = gy * w;
+      const lRow = ly * cw;
+      for (let lx = 1; lx <= comp.bw; lx++) {
+        if (labelsArr[gRow + comp.minX + lx - 1] !== comp.lid) continue;
+        const idx = lRow + lx;
+        dist[idx] = Math.min(dist[idx - 1] + 3, dist[idx - cw] + 3, dist[idx - cw - 1] + 4, dist[idx - cw + 1] + 4);
+      }
+    }
+    let maxD = 0;
+    for (let ly = comp.bh; ly >= 1; ly--) {
+      const lRow = ly * cw;
+      for (let lx = comp.bw; lx >= 1; lx--) {
+        const idx = lRow + lx;
+        if (!dist[idx]) continue;
+        const d = Math.min(dist[idx], dist[idx + 1] + 3, dist[idx + cw] + 3, dist[idx + cw + 1] + 4, dist[idx + cw - 1] + 4);
+        dist[idx] = d;
+        if (d > maxD) maxD = d;
+      }
+    }
+    return { cw, ch, dist, maxD };
+  };
+
+  // Pass 1: connected components labeling (BFS)
   const labels = new Int32Array(w * h);
   const minArea = Math.max(80, Math.round(w * h * minAreaPct));
-  const maxArea = Math.round(w * h * 0.42);
+  const maxArea = Math.round(w * h * 0.65);
   const queue = new Int32Array(w * h);
-  const rawPieces = [];
+  const comps = [];
   let nextLabel = 1;
 
   for (let y = 0; y < h; y++) {
@@ -1035,15 +1161,12 @@ export function segmentPieces(origImg, options = {}) {
       const startIdx = y * w + x;
       if (!mask[startIdx] || labels[startIdx]) continue;
 
-      const labelId = nextLabel++;
+      const lid = nextLabel++;
       let head = 0, tail = 0;
-      labels[startIdx] = labelId;
+      labels[startIdx] = lid;
       queue[tail++] = startIdx;
 
       let minX = x, maxX = x, minY = y, maxY = y;
-      let sumR = 0, sumG = 0, sumB = 0;
-      const pixelCoords = [];
-
       while (head < tail) {
         const idx = queue[head++];
         const px = idx % w;
@@ -1052,68 +1175,321 @@ export function segmentPieces(origImg, options = {}) {
         if (px > maxX) maxX = px;
         if (py < minY) minY = py;
         if (py > maxY) maxY = py;
+
+        if (px > 0 && mask[idx - 1] && !labels[idx - 1]) { labels[idx - 1] = lid; queue[tail++] = idx - 1; }
+        if (px < w - 1 && mask[idx + 1] && !labels[idx + 1]) { labels[idx + 1] = lid; queue[tail++] = idx + 1; }
+        if (py > 0 && mask[idx - w] && !labels[idx - w]) { labels[idx - w] = lid; queue[tail++] = idx - w; }
+        if (py < h - 1 && mask[idx + w] && !labels[idx + w]) { labels[idx + w] = lid; queue[tail++] = idx + w; }
+      }
+
+      const area = tail;
+      if (area < minArea || area > maxArea) continue;
+      const bw = maxX - minX + 1;
+      const bh = maxY - minY + 1;
+      const comp = { lid, area, minX, maxX, minY, maxY, bw, bh, maxD: 0, maxR: 0, ratio: 0 };
+      const { maxD } = computeLocalChamfer(labels, comp);
+      comp.maxD = maxD;
+      comp.maxR = maxD / 3;
+      comp.ratio = area / Math.max(1, comp.maxR * comp.maxR);
+      comps.push(comp);
+    }
+  }
+
+  // Pass 2: strict cluster-only linear-time bucket-queue watershed splitter
+  const medCompArea = comps.length ? medianOf(comps.map((c) => c.area)) : 0;
+  const singleComps = comps.filter((c) => c.ratio <= 13.5 && c.area >= 350);
+  const refR = singleComps.length >= 4 ? medianOf(singleComps.map((c) => c.maxR)) : 0;
+
+  const finalEntries = []; // { labelId, minX, maxX, minY, maxY, wasSplit }
+  let splitClusters = 0;
+  let splitPieces = 0;
+
+  for (const c of comps) {
+    const isCluster = c.ratio > 22.0 || (medCompArea > 0 && c.area > medCompArea * 1.95 && c.ratio > 13.5);
+    let didSplit = false;
+
+    if (isCluster) {
+      const { cw, ch, dist, maxD } = computeLocalChamfer(labels, c);
+      const targetR = refR > 5 ? refR : Math.min(c.maxR * 0.78, 16);
+      const minPeakD = Math.max(18, Math.round(targetR * 3 * 0.58));
+      const supR = Math.max(7, Math.round(targetR * 0.85));
+      const peaks = [];
+
+      for (let ly = 1; ly <= c.bh; ly++) {
+        const lRow = ly * cw;
+        for (let lx = 1; lx <= c.bw; lx++) {
+          const v = dist[lRow + lx];
+          if (v < minPeakD) continue;
+          let isMax = true;
+          const y0 = Math.max(1, ly - supR);
+          const y1 = Math.min(c.bh, ly + supR);
+          const x0 = Math.max(1, lx - supR);
+          const x1 = Math.min(c.bw, lx + supR);
+          for (let yy = y0; yy <= y1 && isMax; yy++) {
+            const yyRow = yy * cw;
+            for (let xx = x0; xx <= x1; xx++) {
+              if (xx === lx && yy === ly) continue;
+              const nv = dist[yyRow + xx];
+              if (nv > v || (nv === v && (yy < ly || (yy === ly && xx < lx)))) {
+                isMax = false;
+                break;
+              }
+            }
+          }
+          if (isMax) peaks.push({ x: lx, y: ly, d: v });
+        }
+      }
+
+      peaks.sort((a, b) => b.d - a.d);
+      const kept = [];
+      const minPeakSep = Math.max(14, targetR * 1.35);
+      for (const pk of peaks) {
+        let tooClose = false;
+        for (const kp of kept) {
+          if (Math.hypot(pk.x - kp.x, pk.y - kp.y) < minPeakSep) {
+            tooClose = true;
+            break;
+          }
+        }
+        if (!tooClose) kept.push(pk);
+      }
+
+      if (kept.length >= 2) {
+        const subLabels = new Int32Array(cw * ch);
+        const inQueue = new Uint8Array(cw * ch);
+        const newLids = kept.map(() => nextLabel++);
+        const buckets = Array.from({ length: maxD + 1 }, () => []);
+
+        // Stamp 3x3 seeds on pixels belonging to c.lid
+        for (let k = 0; k < kept.length; k++) {
+          const sk = k + 1;
+          const pk = kept[k];
+          for (let dy = -1; dy <= 1; dy++) {
+            const sy = pk.y + dy;
+            if (sy < 1 || sy > c.bh) continue;
+            const gy = c.minY + sy - 1;
+            for (let dx = -1; dx <= 1; dx++) {
+              const sx = pk.x + dx;
+              if (sx < 1 || sx > c.bw) continue;
+              const gx = c.minX + sx - 1;
+              const lidx = sy * cw + sx;
+              if (labels[gy * w + gx] === c.lid && !subLabels[lidx]) {
+                subLabels[lidx] = sk;
+              }
+            }
+          }
+        }
+
+        const pushNeighbors = (lidx, maxBucket) => {
+          const lx = lidx % cw;
+          const ly = (lidx - lx) / cw;
+          const dirs = [-1, 1, -cw, cw];
+          for (let di = 0; di < 4; di++) {
+            const n = lidx + dirs[di];
+            const nlx = n % cw;
+            const nly = (n - nlx) / cw;
+            if (nlx < 1 || nlx > c.bw || nly < 1 || nly > c.bh) continue;
+            if (subLabels[n] || inQueue[n] || dist[n] <= 0) continue;
+            inQueue[n] = 1;
+            const bIdx = Math.min(maxBucket, dist[n]);
+            buckets[bIdx].push(n);
+          }
+        };
+
+        // Seed initial frontier around all peak stamps
+        for (let ly = 1; ly <= c.bh; ly++) {
+          const lRow = ly * cw;
+          for (let lx = 1; lx <= c.bw; lx++) {
+            if (subLabels[lRow + lx]) pushNeighbors(lRow + lx, maxD);
+          }
+        }
+
+        // Linear-time bucket-queue watershed flood from maxD down to 1
+        for (let d = maxD; d >= 1; d--) {
+          const b = buckets[d];
+          while (b.length > 0) {
+            const lidx = b.pop();
+            if (subLabels[lidx]) continue;
+            // Pick the labeled 4-neighbor with highest distance value
+            let bestLab = 0;
+            let bestND = -1;
+            const nbs = [lidx - 1, lidx + 1, lidx - cw, lidx + cw];
+            for (let di = 0; di < 4; di++) {
+              const n = nbs[di];
+              const sl = subLabels[n];
+              if (sl && dist[n] > bestND) {
+                bestND = dist[n];
+                bestLab = sl;
+              }
+            }
+            if (!bestLab) continue;
+            subLabels[lidx] = bestLab;
+            pushNeighbors(lidx, d);
+          }
+        }
+
+        // Clear original cluster label in global labels[]; write back each split piece's main connected region
+        for (let gy = c.minY; gy <= c.maxY; gy++) {
+          const gRow = gy * w;
+          for (let gx = c.minX; gx <= c.maxX; gx++) {
+            if (labels[gRow + gx] === c.lid) labels[gRow + gx] = 0;
+          }
+        }
+
+        const subVisited = new Uint8Array(cw * ch);
+        const bfsQ = new Int32Array(c.area + 16);
+        let addedForCluster = 0;
+
+        for (let k = 0; k < kept.length; k++) {
+          const sk = k + 1;
+          const newLid = newLids[k];
+          const pk = kept[k];
+          let seedIdx = pk.y * cw + pk.x;
+          if (subLabels[seedIdx] !== sk) {
+            seedIdx = -1;
+            for (let dy = -1; dy <= 1 && seedIdx < 0; dy++) {
+              for (let dx = -1; dx <= 1; dx++) {
+                const cand = (pk.y + dy) * cw + (pk.x + dx);
+                if (cand >= 0 && cand < cw * ch && subLabels[cand] === sk) {
+                  seedIdx = cand;
+                  break;
+                }
+              }
+            }
+          }
+          if (seedIdx < 0 || subVisited[seedIdx]) continue;
+
+          let hd = 0, tl = 0;
+          subVisited[seedIdx] = 1;
+          bfsQ[tl++] = seedIdx;
+          let pMinX = c.maxX, pMaxX = c.minX, pMinY = c.maxY, pMaxY = c.minY;
+
+          while (hd < tl) {
+            const lidx = bfsQ[hd++];
+            const lx = lidx % cw;
+            const ly = (lidx - lx) / cw;
+            const gx = c.minX + lx - 1;
+            const gy = c.minY + ly - 1;
+            labels[gy * w + gx] = newLid;
+            if (gx < pMinX) pMinX = gx;
+            if (gx > pMaxX) pMaxX = gx;
+            if (gy < pMinY) pMinY = gy;
+            if (gy > pMaxY) pMaxY = gy;
+
+            if (lx > 1 && subLabels[lidx - 1] === sk && !subVisited[lidx - 1]) { subVisited[lidx - 1] = 1; bfsQ[tl++] = lidx - 1; }
+            if (lx < c.bw && subLabels[lidx + 1] === sk && !subVisited[lidx + 1]) { subVisited[lidx + 1] = 1; bfsQ[tl++] = lidx + 1; }
+            if (ly > 1 && subLabels[lidx - cw] === sk && !subVisited[lidx - cw]) { subVisited[lidx - cw] = 1; bfsQ[tl++] = lidx - cw; }
+            if (ly < c.bh && subLabels[lidx + cw] === sk && !subVisited[lidx + cw]) { subVisited[lidx + cw] = 1; bfsQ[tl++] = lidx + cw; }
+          }
+
+          if (tl >= minArea) {
+            finalEntries.push({ labelId: newLid, minX: pMinX, maxX: pMaxX, minY: pMinY, maxY: pMaxY, wasSplit: true });
+            addedForCluster++;
+          } else {
+            for (let qi = 0; qi < tl; qi++) {
+              const lidx = bfsQ[qi];
+              const lx = lidx % cw;
+              const ly = (lidx - lx) / cw;
+              labels[(c.minY + ly - 1) * w + (c.minX + lx - 1)] = 0;
+            }
+          }
+        }
+
+        if (addedForCluster > 0) {
+          didSplit = true;
+          splitClusters++;
+          splitPieces += addedForCluster;
+        }
+      }
+    }
+
+    if (!didSplit) {
+      finalEntries.push({ labelId: c.lid, minX: c.minX, maxX: c.maxX, minY: c.minY, maxY: c.maxY, wasSplit: false });
+    }
+  }
+
+  // Pass 3: extract contours, apply sliver & glare filters, and analyze piece geometry
+  const rawPieces = [];
+  for (const entry of finalEntries) {
+    const { labelId, minX, maxX, minY, maxY, wasSplit } = entry;
+    let startX = -1, startY = -1;
+    let area = 0;
+    let sumR = 0, sumG = 0, sumB = 0;
+    const pixelCoords = [];
+
+    for (let py = minY; py <= maxY; py++) {
+      const row = py * w;
+      for (let px = minX; px <= maxX; px++) {
+        const idx = row + px;
+        if (labels[idx] !== labelId) continue;
+        if (startX < 0) { startX = px; startY = py; }
+        area++;
         const p4 = idx * 4;
         sumR += data[p4];
         sumG += data[p4 + 1];
         sumB += data[p4 + 2];
         pixelCoords.push(px, py);
-
-        if (px > 0 && mask[idx - 1] && !labels[idx - 1]) { labels[idx - 1] = labelId; queue[tail++] = idx - 1; }
-        if (px < w - 1 && mask[idx + 1] && !labels[idx + 1]) { labels[idx + 1] = labelId; queue[tail++] = idx + 1; }
-        if (py > 0 && mask[idx - w] && !labels[idx - w]) { labels[idx - w] = labelId; queue[tail++] = idx - w; }
-        if (py < h - 1 && mask[idx + w] && !labels[idx + w]) { labels[idx + w] = labelId; queue[tail++] = idx + w; }
       }
-
-      const area = tail;
-      if (area < minArea || area > maxArea) continue;
-
-      // Reject thin 1D cloth-fold slivers or tiny noise artifacts
-      const bw = maxX - minX + 1;
-      const bh = maxY - minY + 1;
-      const aspect = Math.max(bw, bh) / Math.max(1, Math.min(bw, bh));
-      const fillRatio = area / Math.max(1, bw * bh);
-      if (aspect > 4.2 && fillRatio < 0.35) continue;
-
-      const contour = traceMooreContour(labels, w, h, labelId, x, y);
-      if (contour.length < 16) continue;
-
-      const meanR = Math.round(sumR / area);
-      const meanG = Math.round(sumG / area);
-      const meanB = Math.round(sumB / area);
-      const hsv = rgbToHsv(meanR, meanG, meanB);
-
-      // Reject soft, edgeless specular glare spots on glossy surfaces (no physical cardboard cut edge)
-      if (useLocalBg && hsv.s < 0.16 && hsv.v > 0.65) {
-        let edgeSum = 0;
-        const cStep = Math.max(1, Math.floor(contour.length / 40));
-        let eCnt = 0;
-        for (let ci = 0; ci < contour.length; ci += cStep) {
-          const pt = contour[ci];
-          edgeSum += edgeMag[pt.y * w + pt.x];
-          eCnt++;
-        }
-        const meanBoundaryEdge = edgeSum / Math.max(1, eCnt);
-        if (meanBoundaryEdge < 60) continue;
-      }
-
-      const geom = analyzePieceGeometry(contour, area, pixelCoords, options);
-
-      rawPieces.push({
-        id: rawPieces.length + 1,
-        labelId,
-        area,
-        bbox: { x: minX, y: minY, w: bw, h: bh },
-        dominantColor: { r: meanR, g: meanG, b: meanB, h: Math.round(hsv.h), s: hsv.s, v: hsv.v },
-        ...geom,
-      });
     }
+
+    if (startX < 0 || area < minArea) continue;
+
+    // Reject thin 1D cloth-fold slivers or tiny noise artifacts
+    const bw = maxX - minX + 1;
+    const bh = maxY - minY + 1;
+    const aspect = Math.max(bw, bh) / Math.max(1, Math.min(bw, bh));
+    const fillRatio = area / Math.max(1, bw * bh);
+    if (aspect > 3.8 || (aspect > 3.0 && fillRatio < 0.35)) continue;
+
+    const contour = traceMooreContour(labels, w, h, labelId, startX, startY);
+    if (contour.length < 16) continue;
+
+    const meanR = Math.round(sumR / area);
+    const meanG = Math.round(sumG / area);
+    const meanB = Math.round(sumB / area);
+    const hsv = rgbToHsv(meanR, meanG, meanB);
+
+    // Reject soft, edgeless specular glare spots on glossy surfaces (no physical cardboard cut edge)
+    if (useLocalBg && hsv.s < 0.16 && hsv.v > 0.65) {
+      let edgeSum = 0;
+      const cStep = Math.max(1, Math.floor(contour.length / 40));
+      let eCnt = 0;
+      for (let ci = 0; ci < contour.length; ci += cStep) {
+        const pt = contour[ci];
+        edgeSum += edgeMag[pt.y * w + pt.x];
+        eCnt++;
+      }
+      const meanBoundaryEdge = edgeSum / Math.max(1, eCnt);
+      if (meanBoundaryEdge < 60) continue;
+    }
+
+    const geomOpts = wasSplit
+      ? { ...options, seamContext: { labels, w, h, labelId } }
+      : options;
+    const geom = analyzePieceGeometry(contour, area, pixelCoords, geomOpts);
+
+    rawPieces.push({
+      id: rawPieces.length + 1,
+      labelId,
+      wasSplit,
+      area,
+      bbox: { x: minX, y: minY, w: bw, h: bh },
+      dominantColor: { r: meanR, g: meanG, b: meanB, h: Math.round(hsv.h), s: hsv.s, v: hsv.v },
+      ...geom,
+    });
   }
 
-  // On dense trays (>25 blobs), trim tiny specks (< 0.22 * medianArea) while keeping real pieces
+  // Relative noise filter: trim tiny specks on dense trays and small trays alike
   let pieces = rawPieces;
+  let unsplitClusters = 0;
   if (rawPieces.length >= 25) {
     const medArea = medianOf(rawPieces.map((p) => p.area));
+    unsplitClusters = rawPieces.filter((p) => p.area > medArea * 6.0).length;
     pieces = rawPieces.filter((p) => p.area >= medArea * 0.25 && p.area <= medArea * 6.0);
+  } else if (rawPieces.length >= 4) {
+    const sortedAreas = rawPieces.map((p) => p.area).sort((a, b) => a - b);
+    const p75 = sortedAreas[Math.floor(sortedAreas.length * 0.75)];
+    pieces = rawPieces.filter((p) => p.area >= p75 * 0.16);
   }
 
   // Sort pieces reading order (top-to-bottom bands, left-to-right)
@@ -1126,7 +1502,7 @@ export function segmentPieces(origImg, options = {}) {
   });
 
   const finalPieces = needsScale
-    ? pieces.map((p, idx) => ({ ...scalePiece(p, invScale), id: idx + 1 }))
+    ? pieces.map((p, idx) => ({ ...scalePiece(p, invScale), id: idx + 1, wasSplit: p.wasSplit }))
     : pieces.map((p, idx) => ({ ...p, id: idx + 1 }));
 
   const corners = finalPieces.filter((p) => p.type === 'corner').length;
@@ -1138,6 +1514,9 @@ export function segmentPieces(origImg, options = {}) {
     mask,
     bgColor: { r: bg.r, g: bg.g, b: bg.b },
     bgModeUsed: roiMask ? 'board-auto' : useLocalBg ? 'local-adaptive' : 'global',
+    splitClusters,
+    splitPieces,
+    unsplitClusters,
     counts: { total: finalPieces.length, corners, edges, interior },
   };
 }

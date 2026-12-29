@@ -2,7 +2,7 @@
  * Perspective homography and 4-corner frame rectification.
  * Used to straighten skewed photos of puzzle boxes and angled captures.
  */
-import { createBuffer, sampleBilinear, toGrayscale, sobelGradients, medianOf } from './imgutils.js';
+import { clamp, createBuffer, gaussianBlurGray, sampleBilinear, toGrayscale, sobelGradients, medianOf } from './imgutils.js';
 
 /**
  * Solves A * x = b using Gaussian elimination with partial pivoting.
@@ -200,6 +200,97 @@ export function autoDetectFrame(img) {
     { x: Math.round(w * 0.96), y: Math.round(h * 0.96) },
     { x: Math.round(w * 0.04), y: Math.round(h * 0.96) },
   ];
+
+  // Primary detector: small-angle oriented Radon border-line search in the 4 outer bands
+  // (ignores inner landscape horizons and loose border pieces along the photo edge)
+  const sc = Math.max(1, Math.round(Math.max(w, h) / 480));
+  const sw = Math.floor(w / sc);
+  const sh = Math.floor(h / sc);
+  if (sw >= 48 && sh >= 48) {
+    const grayDs = new Float32Array(sw * sh);
+    for (let y = 0; y < sh; y++) {
+      const sy = y * sc;
+      for (let x = 0; x < sw; x++) {
+        const p = (sy * w + x * sc) * 4;
+        grayDs[y * sw + x] = 0.2126 * data[p] + 0.7152 * data[p + 1] + 0.0722 * data[p + 2];
+      }
+    }
+    const sg = gaussianBlurGray(grayDs, sw, sh, 1);
+    const { gx, gy } = sobelGradients(sg, sw, sh);
+
+    const findBestEdgeLine = (isHoriz, bandMin, bandMax) => {
+      let bestScore = -1;
+      let bestPos = 0;
+      let bestSlope = 0;
+      const len = isHoriz ? sw : sh;
+      const perp = isHoriz ? sh : sw;
+      const i0 = Math.max(4, Math.round(bandMin * perp));
+      const i1 = Math.min(perp - 5, Math.round(bandMax * perp));
+      const span0 = Math.round(len * 0.12);
+      const span1 = Math.round(len * 0.88);
+      for (let si = -10; si <= 10; si++) {
+        const slope = si * 0.02; // ±11.3°
+        for (let pos = i0; pos <= i1; pos += 2) {
+          let score = 0;
+          let support = 0;
+          for (let t = span0; t < span1; t += 2) {
+            const u = Math.round(pos + slope * (t - len * 0.5));
+            if (u < 2 || u >= perp - 2) continue;
+            const x = isHoriz ? t : u;
+            const y = isHoriz ? u : t;
+            const idx = y * sw + x;
+            const agx = Math.abs(gx[idx]);
+            const agy = Math.abs(gy[idx]);
+            const primary = isHoriz ? agy : agx;
+            const ortho = isHoriz ? agx : agy;
+            if (primary > 20 && primary > ortho * 1.4) {
+              score += Math.min(120, primary);
+              support++;
+            }
+          }
+          if (support > (span1 - span0) * 0.14 && score > bestScore) {
+            bestScore = score;
+            bestPos = pos;
+            bestSlope = slope;
+          }
+        }
+      }
+      return bestScore > 0 ? { pos: bestPos, slope: bestSlope, score: bestScore } : null;
+    };
+
+    const topL = findBestEdgeLine(true, 0.04, 0.34);
+    const botL = findBestEdgeLine(true, 0.68, 0.96);
+    const leftL = findBestEdgeLine(false, 0.04, 0.34);
+    const rightL = findBestEdgeLine(false, 0.68, 0.96);
+
+    if (topL && botL && leftL && rightL) {
+      const intersect = (hLine, vLine) => {
+        const cx = sw * 0.5;
+        const cy = sh * 0.5;
+        const A = hLine.pos - hLine.slope * cx;
+        const B = vLine.pos - vLine.slope * cy;
+        const denom = 1 - hLine.slope * vLine.slope;
+        if (Math.abs(denom) < 1e-6) return null;
+        const x = (B + vLine.slope * A) / denom;
+        const y = A + hLine.slope * x;
+        return {
+          x: clamp(Math.round(x * sc), 0, w - 1),
+          y: clamp(Math.round(y * sc), 0, h - 1),
+        };
+      };
+      const tl = intersect(topL, leftL);
+      const tr = intersect(topL, rightL);
+      const br = intersect(botL, rightL);
+      const bl = intersect(botL, leftL);
+      if (tl && tr && br && bl) {
+        const rQuad = [tl, tr, br, bl];
+        const rAreaFrac = quadArea(rQuad) / (w * h);
+        if (rAreaFrac >= 0.18 && rAreaFrac <= 0.96 && isConvexQuad(rQuad)) {
+          return rQuad;
+        }
+      }
+    }
+  }
 
   // Sample outer border ring median color
   const rs = [], gs = [], bs = [];
