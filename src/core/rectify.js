@@ -376,3 +376,59 @@ export function autoDetectFrame(img) {
   }
   return quad;
 }
+
+/**
+ * Estimates the top 3 likely (cols, rows) grids from a puzzle's nominal piece count
+ * (e.g. 500, 1000) and the rectified box artwork's aspect ratio (boxW / boxH).
+ */
+export function estimateGridDimensions(totalPieces, boxW, boxH) {
+  const N = Math.max(4, Math.round(totalPieces || 100));
+  const aspect = Math.max(0.25, Math.min(4, (boxW || 4) / Math.max(1, boxH || 3)));
+  const cIdeal = Math.sqrt(N * aspect);
+  const rIdeal = Math.sqrt(N / aspect);
+  const cands = [];
+  const seen = new Set();
+  const span = Math.max(2, Math.min(8, Math.round(Math.sqrt(N) * 0.25)));
+
+  for (let c = Math.max(2, Math.round(cIdeal) - span); c <= Math.min(80, Math.round(cIdeal) + span); c++) {
+    for (let r = Math.max(2, Math.round(rIdeal) - span); r <= Math.min(80, Math.round(rIdeal) + span); r++) {
+      const prod = c * r;
+      const countErr = Math.abs(prod - N) / N;
+      if (countErr > 0.08) continue;
+      const key = `${c}x${r}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const cellAspect = ((boxW || 4) / c) / Math.max(1, (boxH || 3) / r);
+      const sqErr = Math.abs(Math.log(Math.max(0.2, cellAspect)));
+      const cost = sqErr * 1.4 + countErr * 1.2 + (prod === N ? -0.02 : 0);
+      cands.push({ cols: c, rows: r, actualPieces: prod, cellAspect: Number(cellAspect.toFixed(2)), cost });
+    }
+  }
+
+  cands.sort((a, b) => a.cost - b.cost);
+  if (!cands.length) {
+    const c = Math.max(2, Math.round(cIdeal));
+    const r = Math.max(2, Math.round(N / c));
+    return [{ cols: c, rows: r, actualPieces: c * r, cellAspect: Number((((boxW || 4) / c) / Math.max(1, (boxH || 3) / r)).toFixed(2)) }];
+  }
+  return cands.slice(0, 3).map(({ cost, ...rest }) => rest);
+}
+
+/**
+ * Estimates (cols, rows) from the count of sorted edge + corner border pieces
+ * using cols + rows = (borderPieces + 4) / 2 split by the box aspect ratio.
+ */
+export function estimateGridFromBorderCount(borderPieces, boxW, boxH) {
+  const B = Math.max(4, Math.round(borderPieces || 12));
+  const halfPerim = Math.max(4, Math.round((B + 4) / 2));
+  const aspect = Math.max(0.25, Math.min(4, (boxW || 4) / Math.max(1, boxH || 3)));
+  const c = Math.max(2, Math.min(halfPerim - 2, Math.round((halfPerim * aspect) / (1 + aspect))));
+  const r = Math.max(2, halfPerim - c);
+  const cands = [{ cols: c, rows: r, actualPieces: c * r }];
+  if (c + 1 < halfPerim - 1) cands.push({ cols: c + 1, rows: halfPerim - (c + 1), actualPieces: (c + 1) * (halfPerim - (c + 1)) });
+  if (c - 1 >= 2) cands.push({ cols: c - 1, rows: halfPerim - (c - 1), actualPieces: (c - 1) * (halfPerim - (c - 1)) });
+  return cands.map((x) => ({
+    ...x,
+    cellAspect: Number((((boxW || 4) / x.cols) / Math.max(1, (boxH || 3) / x.rows)).toFixed(2)),
+  }));
+}

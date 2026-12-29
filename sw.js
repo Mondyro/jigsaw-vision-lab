@@ -1,4 +1,4 @@
-const CACHE_NAME = 'jigsaw-vision-lab-v3';
+const CACHE_NAME = 'jigsaw-vision-lab-v4';
 const ASSETS = [
   './',
   './index.html',

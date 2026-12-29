@@ -348,3 +348,22 @@ export function computePSNR(imgA, imgB) {
   if (mse < 1e-6) return 99;
   return 10 * Math.log10((255 * 255) / mse);
 }
+
+/**
+ * Extracts a clamped rectangular RGBA sub-region (minimum 8x8) into a new image buffer.
+ */
+export function cropBuffer(img, x, y, cw, ch) {
+  const x0 = clamp(Math.round(x), 0, Math.max(0, img.width - 8));
+  const y0 = clamp(Math.round(y), 0, Math.max(0, img.height - 8));
+  const w2 = clamp(Math.round(cw), 8, img.width - x0);
+  const h2 = clamp(Math.round(ch), 8, img.height - y0);
+  const out = createBuffer(w2, h2);
+  const src = img.data;
+  const dst = out.data;
+  const rowBytes = w2 * 4;
+  for (let row = 0; row < h2; row++) {
+    const srcStart = ((y0 + row) * img.width + x0) * 4;
+    dst.set(src.subarray(srcStart, srcStart + rowBytes), row * rowBytes);
+  }
+  return out;
+}

@@ -432,3 +432,93 @@ export function matchAllPieces(trayImg, boxImg, pieces, options = {}) {
     };
   });
 }
+
+/**
+ * Reverse Box Search: given a target (row, col) cell on boxImg, ranks the best
+ * matching pieces across one or more saved tray photos (skipping placed/excluded pieces).
+ */
+export function findPiecesForBoxSlot(trayEntries, boxImg, targetRow, targetCol, options = {}) {
+  const cols = Math.max(2, Math.round(options.cols || 4));
+  const rows = Math.max(2, Math.round(options.rows || 4));
+  const useShape = options.useShapeConstraints !== false;
+  const cropPct = clamp(options.cropMarginPct || 0, 0, 20) / 100;
+  const limit = Math.max(1, Math.round(options.limit || 8));
+  const patchSize = 20;
+
+  const r = clamp(Math.round(targetRow), 0, rows - 1);
+  const c = clamp(Math.round(targetCol), 0, cols - 1);
+
+  const usableX = boxImg.width * cropPct;
+  const usableY = boxImg.height * cropPct;
+  const usableW = boxImg.width * (1 - 2 * cropPct);
+  const usableH = boxImg.height * (1 - 2 * cropPct);
+  const cellW = usableW / cols;
+  const cellH = usableH / rows;
+  const cellRect = {
+    x: usableX + c * cellW,
+    y: usableY + r * cellH,
+    w: cellW,
+    h: cellH,
+  };
+
+  const bp = sampleBoxPatch(boxImg, cellRect.x, cellRect.y, cellRect.w, cellRect.h, patchSize);
+  const bg = sobelGradients(bp.gray, patchSize, patchSize);
+  const candidates = [];
+
+  for (const entry of trayEntries || []) {
+    if (!entry || !entry.trayImg || !Array.isArray(entry.pieces)) continue;
+    for (const piece of entry.pieces) {
+      const basePatch = extractStraightenedPiece(entry.trayImg, piece, patchSize, 0.06);
+      let bestScore = -Infinity;
+      let bestRotIdx = 0;
+      let bestValid = false;
+
+      for (let rotIdx = 0; rotIdx < 4; rotIdx++) {
+        const rp = rotatePatchCW(basePatch, rotIdx);
+        const rg = sobelGradients(rp.gray, patchSize, patchSize);
+        const rotSides = rotateSidesCW(piece.sides || ['?', '?', '?', '?'], rotIdx);
+        const valid = !useShape || shapeMatchesSlot(rotSides, r, c, rows, cols);
+        let score = computePatchScore(rp, rg, bp, bg);
+        if (!valid) score -= 0.45;
+        if (score > bestScore) {
+          bestScore = score;
+          bestRotIdx = rotIdx;
+          bestValid = valid;
+        }
+      }
+
+      const rotDeg = bestRotIdx * 90;
+      const totalRotationNeededDeg = ((rotDeg - piece.canonicalAngle) % 360 + 360) % 360;
+      candidates.push({
+        trayId: entry.trayId,
+        trayName: entry.trayName || 'Tray',
+        trayImg: entry.trayImg,
+        pieceId: piece.id,
+        piece,
+        rotIdx: bestRotIdx,
+        rotDeg,
+        totalRotationNeededDeg: Math.round(totalRotationNeededDeg),
+        score: bestScore,
+        shapeValid: bestValid,
+      });
+    }
+  }
+
+  candidates.sort((a, b) => b.score - a.score);
+  const top = candidates.slice(0, limit);
+  const maxS = top.length ? top[0].score : 0;
+  let expSum = 0;
+  const exps = top.map((item) => {
+    const e = Math.exp(10 * (item.score - maxS));
+    expSum += e;
+    return e;
+  });
+
+  const results = top.map((item, idx) => ({
+    ...item,
+    score: Number(clamp(item.score, 0, 1).toFixed(4)),
+    confidencePct: Math.round(clamp((exps[idx] / Math.max(1e-6, expSum)) * 100 * clamp(item.score + 0.15, 0.25, 1), 1, 99)),
+  }));
+
+  return { row: r, col: c, cellRect, results };
+}
